@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FLAI Beatmaker Studio — AI Beat Maker for FL Studio</title>
+  <meta name="description" content="Generate multi-track MIDI beats with AI, preview in browser with real-time synthesis, and launch directly into FL Studio.">
+  
+  <!-- Modern Typography -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <!-- App Shell -->
+  <div class="app-layout">
+    <!-- Top Navigation Bar -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="logo-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">FLAI BEATMAKER</span>
+          <span class="brand-subtitle">AI MIDI Studio for FL Studio</span>
+        </div>
+      </div>
+
+      <div class="header-center">
+        <!-- Live playback status badge -->
+        <div id="transport-counter" class="time-counter">01 : 01 : 01</div>
+      </div>
+
+      <div class="header-actions">
+        <!-- System Status Badges -->
+        <div id="fl-status-badge" class="badge badge-dim" title="Checking FL Studio installation...">
+          <span class="status-dot"></span>
+          <span class="status-label">FL Studio: Checking</span>
+        </div>
+        <div id="api-status-badge" class="badge badge-dim" title="Gemini API Key">
+          <span class="status-dot"></span>
+          <span class="status-label">Gemini API</span>
+        </div>
+        <button id="btn-library-toggle" class="btn btn-secondary btn-sm" aria-label="Toggle Beat Library">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="7" height="7"></rect>
+            <rect x="14" y="3" width="7" height="7"></rect>
+            <rect x="14" y="14" width="7" height="7"></rect>
+            <rect x="3" y="14" width="7" height="7"></rect>
+          </svg>
+          <span>Library</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace Grid -->
+    <main class="main-content">
+      <!-- Left / Center Workspace -->
+      <div class="workspace-area">
+        <!-- Generation Hero Box -->
+        <section class="card prompt-card" id="prompt-section">
+          <div class="card-header">
+            <h2 class="card-title">
+              <span class="sparkle-icon">✨</span> Generate New Beat
+            </h2>
+            <div class="prompt-controls">
+              <div class="select-group">
+                <label for="bars-select">Bars</label>
+                <select id="bars-select" class="form-select">
+                  <option value="4">4 Bars</option>
+                  <option value="8" selected>8 Bars</option>
+                  <option value="16">16 Bars</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <form id="generate-form" class="generate-form">
+            <div class="input-wrapper">
+              <textarea 
+                id="prompt-input" 
+                class="prompt-textarea" 
+                rows="2" 
+                placeholder="Describe your beat... e.g. 140 BPM dark UK drill with sliding 808s, ghost snares, and fast hi-hat rolls"
+                required
+              ></textarea>
+              <button type="submit" id="btn-generate" class="btn btn-primary btn-generate">
+                <span class="btn-text">Generate Beat</span>
+                <span class="btn-icon">⚡</span>
+              </button>
+            </div>
+
+            <!-- Quick Presets -->
+            <div class="presets-row">
+              <span class="presets-label">Quick Ideas:</span>
+              <button type="button" class="preset-chip" data-prompt="140 BPM aggressive UK drill with sliding 808 bass, punchy kick, and skippy hi-hat rolls in D minor">UK Drill</button>
+              <button type="button" class="preset-chip" data-prompt="130 BPM hard-hitting Atlanta trap with resonant 808 sub, crisp claps, and open hat accents in F minor">Trap 130</button>
+              <button type="button" class="preset-chip" data-prompt="90 BPM dusty 90s boom bap with warm kick, tight snare, swinging hats, and jazz piano chords in C minor">Boom Bap</button>
+              <button type="button" class="preset-chip" data-prompt="82 BPM nostalgic lo-fi hip hop with vinyl swing, lazy kick, rim clicks, and melancholic rhodes in Eb major">Lo-Fi Chill</button>
+              <button type="button" class="preset-chip" data-prompt="124 BPM retro synthwave with pulsing analog bassline, gating snare, and driving 4-on-the-floor kick in A minor">Synthwave</button>
+              <button type="button" class="preset-chip" data-prompt="105 BPM rhythmic afrobeats with log drum groove, rim shots, shakers, and infectious guitar in G major">Afrobeats</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Loading Overlay / Progress Bar -->
+        <div id="generation-spinner" class="generation-spinner hidden">
+          <div class="spinner-wave">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <div class="spinner-text" id="spinner-status">Crafting beat structure & drum patterns with Gemini...</div>
+        </div>
+
+        <!-- Studio Player & Editor Workspace -->
+        <section id="studio-card" class="card studio-card hidden">
+          <!-- Beat Header Bar -->
+          <div class="beat-meta-header">
+            <div class="meta-main">
+              <div class="title-row">
+                <h1 id="beat-title" class="beat-title">Beat Title</h1>
+                <span id="genre-badge" class="meta-tag genre-tag">Trap</span>
+              </div>
+              <div class="meta-badges">
+                <span class="meta-pill"><strong id="beat-bpm">140</strong> BPM</span>
+                <span class="meta-pill">Key: <strong id="beat-key">D</strong> <span id="beat-scale">minor</span></span>
+                <span class="meta-pill"><strong id="beat-bars">8</strong> Bars</span>
+                <span class="meta-pill">Tracks: <strong id="beat-tracks-count">4</strong></span>
+              </div>
+            </div>
+
+            <!-- Version Switcher Pills -->
+            <div class="version-control">
+              <span class="version-label">Versions:</span>
+              <div id="version-pills" class="version-pills">
+                <!-- Dynamically generated version pills (v1, v2...) -->
+              </div>
+            </div>
+          </div>
+
+          <!-- Transport Control Bar -->
+          <div class="transport-bar">
+            <div class="transport-buttons">
+              <button id="btn-play" class="btn btn-transport" aria-label="Play / Pause (Space)">
+                <svg id="icon-play" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                  <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                </svg>
+                <svg id="icon-pause" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                  <rect x="6" y="4" width="4" height="16"></rect>
+                  <rect x="14" y="4" width="4" height="16"></rect>
+                </svg>
+                <span id="play-text">Play</span>
+              </button>
+
+              <button id="btn-stop" class="btn btn-transport-secondary" aria-label="Stop & Rewind">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                  <rect x="5" y="5" width="14" height="14"></rect>
+                </svg>
+              </button>
+
+              <button id="btn-loop" class="btn btn-transport-secondary active" aria-label="Toggle Loop">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M17 2l4 4-4 4"></path>
+                  <path d="M3 11v-1a4 4 0 0 1 4-4h14"></path>
+                  <path d="M7 22l-4-4 4-4"></path>
+                  <path d="M21 13v1a4 4 0 0 1-4 4H3"></path>
+                </svg>
+                <span>Loop</span>
+              </button>
+            </div>
+
+            <!-- Volume Control -->
+            <div class="volume-control">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              </svg>
+              <input type="range" id="master-volume" min="0" max="100" value="80" aria-label="Master Volume">
+            </div>
+
+            <!-- DAW / Export Actions -->
+            <div class="daw-actions">
+              <button id="btn-open-fl" class="btn btn-fl-studio" title="Directly launch this beat in FL Studio">
+                <span class="fl-flame-icon">🔥</span>
+                <span>Open in FL Studio</span>
+              </button>
+              <button id="btn-download-midi" class="btn btn-outline" title="Download standard MIDI file">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>MIDI</span>
+              </button>
+              <button id="btn-view-json" class="btn btn-outline-icon" title="View / Copy JSON schema">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="16 18 22 12 16 6"></polyline>
+                  <polyline points="8 6 2 12 8 18"></polyline>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Sequencer & Tracks Container -->
+          <div class="sequencer-container">
+            <!-- 16-Step Drum Matrix -->
+            <div class="matrix-card">
+              <div class="section-title-bar">
+                <h3>Drum Rack (16-Step Grid)</h3>
+                <div class="legend">
+                  <span class="legend-item"><span class="dot dot-accent"></span> Accent</span>
+                  <span class="legend-item"><span class="dot dot-normal"></span> Hit</span>
+                  <span class="legend-item"><span class="dot dot-ghost"></span> Ghost</span>
+                  <span class="legend-item"><span class="dot dot-rest"></span> Rest</span>
+                </div>
+              </div>
+              <div id="drum-matrix" class="drum-matrix">
+                <!-- Dynamically rendered 16-step matrix per drum channel -->
+              </div>
+            </div>
+
+            <!-- Melodic Tracks Visualizer -->
+            <div class="melodic-tracks-card">
+              <div class="section-title-bar">
+                <h3>Melodic Tracks</h3>
+                <span class="helper-text">Piano Roll Visualizer</span>
+              </div>
+              <div id="melodic-tracks" class="melodic-tracks-list">
+                <!-- Dynamically rendered melodic track lanes -->
+              </div>
+            </div>
+          </div>
+
+          <!-- AI Tweak Section -->
+          <div class="tweak-section">
+            <div class="tweak-header">
+              <span class="sparkle-icon">🪄</span>
+              <h4>Iterate with AI Tweak</h4>
+              <span class="tweak-hint">Modifies the current beat while preserving unmentioned tracks</span>
+            </div>
+            <form id="tweak-form" class="tweak-form">
+              <div class="tweak-input-group">
+                <input 
+                  type="text" 
+                  id="tweak-input" 
+                  class="tweak-input" 
+                  placeholder="e.g. Add fast 32nd hi-hat rolls, transpose chords to F minor, make kick punchier..."
+                  required
+                >
+                <button type="submit" id="btn-tweak" class="btn btn-secondary btn-tweak">
+                  <span>Apply Tweak</span>
+                </button>
+              </div>
+              <div class="tweak-chips">
+                <button type="button" class="tweak-chip" data-tweak="Make hi-hats busier with triplet rolls">Busier Hats</button>
+                <button type="button" class="tweak-chip" data-tweak="Add sliding 808 sub bass notes">Sliding 808</button>
+                <button type="button" class="tweak-chip" data-tweak="Drop drums on the 4th and 8th bar for breakdown">Drum Drop</button>
+                <button type="button" class="tweak-chip" data-tweak="Transpose up 2 semitones">Transpose +2</button>
+              </div>
+            </form>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column: Beat Library Drawer -->
+      <aside id="library-drawer" class="library-drawer">
+        <div class="drawer-header">
+          <h3>Beat Library</h3>
+          <button id="btn-refresh-library" class="btn btn-icon" title="Refresh library">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+        </div>
+        <div id="library-list" class="library-list">
+          <div class="empty-state">No saved beats found. Generate your first beat!</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- JSON Modal -->
+  <dialog id="json-modal" class="modal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="modal-title">Beat Schema JSON</h3>
+        <button id="btn-close-modal" class="btn-close" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre><code id="json-code"></code></pre>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-copy-json" class="btn btn-secondary">Copy JSON</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Scripts -->
+  <script src="/static/js/player.js"></script>
+  <script src="/static/js/visualizer.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

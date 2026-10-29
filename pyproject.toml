@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flai-beatmaker"
+version = "0.1.0"
+description = "AI Beat Maker for FL Studio"
+authors = [{ name = "Beatmaker Team" }]
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mido>=1.3.0",
+    "pydantic>=2.0.0",
+    "typer>=0.12.0",
+    "google-genai>=1.0.0",
+    "rich>=13.0.0",
+    "fastapi>=0.110.0",
+    "uvicorn>=0.28.0"
+]
+
+[project.scripts]
+beatmaker = "beatmaker.cli:app"

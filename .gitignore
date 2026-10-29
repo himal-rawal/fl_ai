@@ -1,0 +1,8 @@
+PROGRESS.md
+plan.md
+.env
+outputs/*
+.pytest_cache/*
+beatmaker/__pycache__/*
+flai_beatmaker.egg-info
+tests/__pycache__/*

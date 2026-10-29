@@ -1,0 +1,160 @@
+{
+    "type": "object",
+    "required": [
+        "title",
+        "bpm",
+        "key",
+        "scale",
+        "bars",
+        "time_signature",
+        "drums",
+        "tracks"
+    ],
+    "properties": {
+        "title": {
+            "type": "string"
+        },
+        "genre": {
+            "type": "string"
+        },
+        "bpm": {
+            "type": "integer",
+            "minimum": 40,
+            "maximum": 220
+        },
+        "key": {
+            "type": "string",
+            "enum": [
+                "C",
+                "C#",
+                "D",
+                "D#",
+                "E",
+                "F",
+                "F#",
+                "G",
+                "G#",
+                "A",
+                "A#",
+                "B"
+            ]
+        },
+        "scale": {
+            "type": "string",
+            "enum": [
+                "major",
+                "minor",
+                "dorian",
+                "phrygian",
+                "mixolydian",
+                "harmonic_minor",
+                "pentatonic_minor",
+                "pentatonic_major"
+            ]
+        },
+        "bars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+        },
+        "time_signature": {
+            "type": "string",
+            "default": "4/4"
+        },
+        "swing": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 0.75
+        },
+        "drums": {
+            "type": "object",
+            "required": [
+                "patterns",
+                "arrangement"
+            ],
+            "properties": {
+                "patterns": {
+                    "type": "object",
+                    "description": "name -> { drum_name: 16-char grid string }",
+                    "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "string",
+                            "pattern": "^[xXg.]{16}$"
+                        }
+                    }
+                },
+                "arrangement": {
+                    "type": "array",
+                    "description": "One pattern name per bar, in order. Length must equal bars.",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "tracks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": [
+                    "name",
+                    "role",
+                    "notes"
+                ],
+                "properties": {
+                    "name": {
+                        "type": "string"
+                    },
+                    "role": {
+                        "type": "string",
+                        "enum": [
+                            "bass",
+                            "chords",
+                            "lead",
+                            "pad",
+                            "arp",
+                            "fx"
+                        ]
+                    },
+                    "suggested_sound": {
+                        "type": "string",
+                        "description": "e.g. 808 sub bass, warm Rhodes, pluck"
+                    },
+                    "notes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": [
+                                "pitch",
+                                "start_beat",
+                                "dur_beat",
+                                "vel"
+                            ],
+                            "properties": {
+                                "pitch": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 127
+                                },
+                                "start_beat": {
+                                    "type": "number",
+                                    "minimum": 0
+                                },
+                                "dur_beat": {
+                                    "type": "number",
+                                    "exclusiveMinimum": 0
+                                },
+                                "vel": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 127
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
