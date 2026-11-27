@@ -1,8 +1,14 @@
 /**
  * Beatmaker Web Audio API Synthesizer & Scheduler
- * 
- * Provides real-time playback directly in the browser by synthesizing
- * drum patterns and melodic tracks defined in the Beat schema.
+ *
+ * Real-time browser playback of the Beat schema. Sound design lives in
+ * sounds.js (genre drum kits + per-track voices); this file owns the
+ * audio graph, transport and step scheduling (including swing).
+ *
+ * Graph:
+ *   kickBus -> kickDrive -> drumBus -> drumFilter -+
+ *   track busses -> synthBus -> synthFilter -------+-> liveBus -> masterGain -> compressor -> out
+ *   reverbSend -> convolver -----------------------+
  */
 
 class BeatPlayer {
@@ -14,6 +20,12 @@ class BeatPlayer {
     this.currentBeat = null;
     this.isPlaying = false;
     this.isLooping = true;
+
+    // Per-beat sound config (resolved on load)
+    this.genre = 'default';
+    this.kit = null;
+    this.trackVoices = [];   // [{ play, level }] aligned with beat.tracks
+    this.notesByStep = new Map(); // stepIndex -> [{ trackIdx, note }]
 
     // Scheduler state
     this.currentStep = 0;       // 0 to (totalSteps - 1)
@@ -30,19 +42,122 @@ class BeatPlayer {
   initAudio() {
     if (this.audioCtx) return;
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    this.audioCtx = new AudioContextClass();
-    
-    this.masterGain = this.audioCtx.createGain();
-    this.masterGain.gain.setValueAtTime(0.8, this.audioCtx.currentTime);
-    this.masterGain.connect(this.audioCtx.destination);
+    const ctx = new AudioContextClass();
+    this.audioCtx = ctx;
 
-    // Pre-create 1-second white noise buffer for snares & hats
-    const bufferSize = this.audioCtx.sampleRate;
-    this.noiseBuffer = this.audioCtx.createBuffer(1, bufferSize, this.audioCtx.sampleRate);
+    // Master: volume -> glue compressor -> speakers
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = 0.8;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -12;
+    comp.knee.value = 8;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.005;
+    comp.release.value = 0.15;
+    this.masterGain.connect(comp);
+    comp.connect(ctx.destination);
+
+    // Drums
+    this.drumFilter = ctx.createBiquadFilter();
+    this.drumFilter.type = 'lowpass';
+    this.drumFilter.frequency.value = 20000;
+    this.drumBus = ctx.createGain();
+    this.drumBus.connect(this.drumFilter);
+
+    this.kickDrive = ctx.createWaveShaper();
+    this.kickDrive.oversample = '2x';
+    this.kickBus = ctx.createGain();
+    this.kickBus.connect(this.kickDrive);
+    this.kickDrive.connect(this.drumBus);
+
+    // Melodic
+    this.synthFilter = ctx.createBiquadFilter();
+    this.synthFilter.type = 'lowpass';
+    this.synthFilter.frequency.value = 20000;
+    this.synthBus = ctx.createGain();
+    this.synthBus.connect(this.synthFilter);
+
+    // Shared reverb
+    this.reverb = ctx.createConvolver();
+    this.reverb.buffer = this._makeImpulse(2.2, 3);
+    this.reverbSend = ctx.createGain();
+    this.reverbSend.gain.value = 0.6;
+    this.reverbSend.connect(this.reverb);
+
+    // Lo-fi pitch wobble (only connected to oscillators when wobbleOn)
+    this.wobbleOn = false;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.6;
+    this.wobble = ctx.createGain();
+    this.wobble.gain.value = 0;
+    lfo.connect(this.wobble);
+    lfo.start();
+
+    this._buildLiveBus();
+
+    // 2-second white noise buffer for snares, hats, risers
+    const bufferSize = ctx.sampleRate * 2;
+    this.noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const output = this.noiseBuffer.getChannelData(0);
     for (let i = 0; i < bufferSize; i++) {
       output[i] = Math.random() * 2 - 1;
     }
+
+    this.trackBusses = [];
+    this._applyBeatSettings();
+  }
+
+  /** Everything that plays goes through liveBus so stop() can cut tails. */
+  _buildLiveBus() {
+    const ctx = this.audioCtx;
+    const old = this.liveBus;
+    this.liveBus = ctx.createGain();
+    this.liveBus.connect(this.masterGain);
+    for (const node of [this.drumFilter, this.synthFilter, this.reverb]) {
+      if (old) node.disconnect(old);
+      node.connect(this.liveBus);
+    }
+    if (old) {
+      const t = ctx.currentTime;
+      old.gain.setValueAtTime(old.gain.value, t);
+      old.gain.linearRampToValueAtTime(0, t + 0.04);
+      setTimeout(() => old.disconnect(), 100);
+    }
+  }
+
+  _makeImpulse(seconds, decayPow) {
+    const ctx = this.audioCtx;
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decayPow);
+      }
+    }
+    return buf;
+  }
+
+  /** Configure kit busses and per-track voices for the current beat. */
+  _applyBeatSettings() {
+    if (!this.audioCtx || !this.currentBeat) return;
+    const ctx = this.audioCtx;
+    const t = ctx.currentTime;
+    const lofi = this.genre === 'lofi';
+
+    this.kickDrive.curve = window.BeatSounds.driveCurve(this.kit.kick.drive || 1);
+    this.drumFilter.frequency.setValueAtTime(this.kit.bus.lowpass, t);
+    this.synthFilter.frequency.setValueAtTime(lofi ? 3200 : 20000, t);
+    this.wobbleOn = lofi;
+    this.wobble.gain.setValueAtTime(lofi ? 9 : 0, t);
+
+    for (const bus of this.trackBusses) bus.disconnect();
+    this.trackBusses = this.trackVoices.map((voice) => {
+      const g = ctx.createGain();
+      g.gain.value = voice.level;
+      g.connect(this.synthBus);
+      return g;
+    });
   }
 
   setVolume(volumeFraction) {
@@ -55,6 +170,25 @@ class BeatPlayer {
     this.stop();
     this.currentBeat = beatData;
     this.currentStep = 0;
+
+    const S = window.BeatSounds;
+    this.genre = S.detectGenre(beatData);
+    this.kit = S.DRUM_KITS[this.genre];
+    const tracks = beatData.tracks || [];
+    this.trackVoices = tracks.map((tr) => S.resolveVoice(tr, this.genre, this.kit));
+
+    // Index melodic notes by the 16th step they fall in (keeps off-grid
+    // timings such as triplets, which are scheduled at their exact offset).
+    this.notesByStep = new Map();
+    tracks.forEach((track, trackIdx) => {
+      for (const note of track.notes || []) {
+        const step = Math.floor(note.start_beat * 4 + 1e-6);
+        if (!this.notesByStep.has(step)) this.notesByStep.set(step, []);
+        this.notesByStep.get(step).push({ trackIdx, note });
+      }
+    });
+
+    this._applyBeatSettings();
   }
 
   start() {
@@ -73,11 +207,14 @@ class BeatPlayer {
   }
 
   pause() {
+    const wasPlaying = this.isPlaying;
     this.isPlaying = false;
     if (this.timerId) {
       clearInterval(this.timerId);
       this.timerId = null;
     }
+    // Cut already-scheduled notes and long tails (pads, reverb, 808s)
+    if (wasPlaying && this.audioCtx) this._buildLiveBus();
     if (this.onStateChange) this.onStateChange(false);
   }
 
@@ -107,7 +244,7 @@ class BeatPlayer {
     const totalSteps = totalBars * 16;
 
     while (this.nextStepTime < this.audioCtx.currentTime + this.scheduleAheadTime) {
-      this.scheduleStep(this.currentStep, this.nextStepTime);
+      this.scheduleStep(this.currentStep, this.nextStepTime, secondsPerStep);
       this.nextStepTime += secondsPerStep;
       this.currentStep++;
 
@@ -122,8 +259,7 @@ class BeatPlayer {
     }
   }
 
-  scheduleStep(stepIndex, time) {
-    const totalBars = this.currentBeat.bars || 8;
+  scheduleStep(stepIndex, time, secondsPerStep) {
     const bar = Math.floor(stepIndex / 16);
     const stepInBar = stepIndex % 16;
     const beatInBar = Math.floor(stepInBar / 4);
@@ -137,11 +273,16 @@ class BeatPlayer {
       }
     }, delay);
 
-    // 1. Play Drums
-    this.scheduleDrums(bar, stepInBar, time);
+    // 1. Drums, with swing (same rule as midi_export._swing_tick: the second
+    //    16th of each pair is delayed by swing * step, capped inside the pair)
+    const swing = Math.max(0, Math.min(0.75, this.currentBeat.swing || 0));
+    const swingOffset = stepInBar % 2 === 1
+      ? Math.min(swing, 0.99) * secondsPerStep
+      : 0;
+    this.scheduleDrums(bar, stepInBar, time + swingOffset);
 
-    // 2. Play Melodic Notes starting at this step
-    this.scheduleMelodicNotes(stepIndex, time);
+    // 2. Melodic notes starting within this step
+    this.scheduleMelodicNotes(stepIndex, time, secondsPerStep);
   }
 
   scheduleDrums(barIndex, stepInBar, time) {
@@ -161,184 +302,32 @@ class BeatPlayer {
       let velocity = 0.7; // default 'x'
       if (char === 'X') velocity = 0.95; // accent
       if (char === 'g') velocity = 0.35; // ghost note
+      // light humanize so repeated hits are not robotic
+      velocity *= 0.94 + Math.random() * 0.06;
 
-      this.triggerDrumSound(drumName.toLowerCase(), time, velocity);
+      window.BeatSounds.playDrum(this, this.kit, drumName, time, velocity);
     }
   }
 
-  triggerDrumSound(drum, time, velocity) {
-    const ctx = this.audioCtx;
+  scheduleMelodicNotes(stepIndex, stepTime, secondsPerStep) {
+    const entries = this.notesByStep.get(stepIndex);
+    if (!entries) return;
 
-    if (drum.includes('kick') || drum.includes('808')) {
-      // Sub Sine Kick with Pitch Drop
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(150, time);
-      osc.frequency.exponentialRampToValueAtTime(45, time + 0.12);
+    const secondsPerBeat = secondsPerStep * 4;
+    const stepBeat = stepIndex * 0.25;
 
-      gain.gain.setValueAtTime(velocity * 0.9, time);
-      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.38);
+    for (const { trackIdx, note } of entries) {
+      const voice = this.trackVoices[trackIdx];
+      const out = this.trackBusses[trackIdx];
+      if (!voice || !out) continue;
 
-      osc.connect(gain);
-      gain.connect(this.masterGain);
+      const time = stepTime + (note.start_beat - stepBeat) * secondsPerBeat;
+      const freq = 440 * Math.pow(2, (note.pitch - 69) / 12);
+      const durSec = Math.max(0.06, note.dur_beat * secondsPerBeat * 0.95);
+      const vel = (note.vel || 90) / 127.0;
 
-      osc.start(time);
-      osc.stop(time + 0.4);
-    } 
-    else if (drum.includes('snare')) {
-      // Snare: Tone drop + Noise snap
-      const osc = ctx.createOscillator();
-      const oscGain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(200, time);
-      osc.frequency.exponentialRampToValueAtTime(90, time + 0.08);
-      oscGain.gain.setValueAtTime(velocity * 0.5, time);
-      oscGain.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
-      osc.connect(oscGain);
-      oscGain.connect(this.masterGain);
-      osc.start(time);
-      osc.stop(time + 0.15);
-
-      const noise = ctx.createBufferSource();
-      noise.buffer = this.noiseBuffer;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'highpass';
-      filter.frequency.setValueAtTime(1000, time);
-      const noiseGain = ctx.createGain();
-      noiseGain.gain.setValueAtTime(velocity * 0.6, time);
-      noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
-      noise.connect(filter);
-      filter.connect(noiseGain);
-      noiseGain.connect(this.masterGain);
-      noise.start(time);
-      noise.stop(time + 0.2);
+      voice.play(this, freq, durSec, vel, time, out);
     }
-    else if (drum.includes('clap')) {
-      // Handclap: Triple short bursts
-      for (let burst = 0; burst < 3; burst++) {
-        const bTime = time + (burst * 0.012);
-        const noise = ctx.createBufferSource();
-        noise.buffer = this.noiseBuffer;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(1200, bTime);
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(velocity * 0.5, bTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, bTime + 0.08);
-        noise.connect(filter);
-        filter.connect(gain);
-        gain.connect(this.masterGain);
-        noise.start(bTime);
-        noise.stop(bTime + 0.1);
-      }
-    }
-    else if (drum.includes('closed_hat') || drum.includes('hat') || drum.includes('hihat')) {
-      if (drum.includes('open')) {
-        // Open Hat
-        const noise = ctx.createBufferSource();
-        noise.buffer = this.noiseBuffer;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'highpass';
-        filter.frequency.setValueAtTime(7000, time);
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(velocity * 0.45, time);
-        gain.gain.exponentialRampToValueAtTime(0.001, time + 0.35);
-        noise.connect(filter);
-        filter.connect(gain);
-        gain.connect(this.masterGain);
-        noise.start(time);
-        noise.stop(time + 0.4);
-      } else {
-        // Closed Hat: Crisp metallic click
-        const noise = ctx.createBufferSource();
-        noise.buffer = this.noiseBuffer;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'highpass';
-        filter.frequency.setValueAtTime(8000, time);
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(velocity * 0.4, time);
-        gain.gain.exponentialRampToValueAtTime(0.001, time + 0.045);
-        noise.connect(filter);
-        filter.connect(gain);
-        gain.connect(this.masterGain);
-        noise.start(time);
-        noise.stop(time + 0.06);
-      }
-    }
-    else {
-      // Generic Tom / Percussion
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(260, time);
-      osc.frequency.exponentialRampToValueAtTime(80, time + 0.15);
-      gain.gain.setValueAtTime(velocity * 0.5, time);
-      gain.gain.exponentialRampToValueAtTime(0.001, time + 0.2);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(time);
-      osc.stop(time + 0.22);
-    }
-  }
-
-  scheduleMelodicNotes(stepIndex, time) {
-    if (!this.currentBeat.tracks) return;
-
-    const bpm = this.currentBeat.bpm || 120;
-    const secondsPerBeat = 60.0 / bpm;
-    // Step index to beat (each step is 0.25 beat)
-    const currentBeatPos = stepIndex * 0.25;
-
-    for (const track of this.currentBeat.tracks) {
-      if (!track.notes) continue;
-      const isBass = track.name.toLowerCase().includes('bass') || track.name.includes('808');
-
-      for (const note of track.notes) {
-        // Check if note starts approximately at this step (+/- tolerance of 0.05 beats)
-        if (Math.abs(note.start_beat - currentBeatPos) < 0.12) {
-          const freq = 440 * Math.pow(2, (note.pitch - 69) / 12);
-          const durSec = Math.max(0.08, note.dur_beat * secondsPerBeat * 0.95);
-          const vel = (note.vel || 90) / 127.0;
-
-          this.triggerMelodicNote(freq, durSec, vel, isBass, time);
-        }
-      }
-    }
-  }
-
-  triggerMelodicNote(freq, duration, velocity, isBass, time) {
-    const ctx = this.audioCtx;
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-
-    if (isBass) {
-      osc.type = 'sawtooth';
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(450, time);
-      filter.frequency.exponentialRampToValueAtTime(150, time + duration);
-    } else {
-      osc.type = 'triangle';
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(2200, time);
-    }
-
-    osc.frequency.setValueAtTime(freq, time);
-
-    // Envelope
-    gain.gain.setValueAtTime(0.001, time);
-    gain.gain.linearRampToValueAtTime(velocity * 0.4, time + 0.015);
-    gain.gain.setValueAtTime(velocity * 0.35, time + duration - 0.02);
-    gain.gain.linearRampToValueAtTime(0.001, time + duration);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-
-    osc.start(time);
-    osc.stop(time + duration + 0.05);
   }
 }
 
